@@ -452,15 +452,19 @@
     }
 
     function topCut(shape, depth, column) {
+      const bite = presetBite(shape, depth);
+      if (bite <= 0) return 1;
       const peak = Math.max(0, PEAKS[column][1]);
       if (peak <= 0.00001) return 1;
-      return Math.max(0, peak * (1 - 0.94 * presetBite(shape, depth)));
+      return Math.max(0, peak * (1 - 0.94 * bite));
     }
 
     function bottomCut(shape, depth, column) {
+      const bite = presetBite(shape, depth);
+      if (bite <= 0) return -1;
       const trough = Math.min(0, PEAKS[column][0]);
       if (trough >= -0.00001) return -1;
-      return Math.min(0, trough * (1 - 0.94 * presetBite(shape, depth)));
+      return Math.min(0, trough * (1 - 0.94 * bite));
     }
 
     function shiftShape(raw, top, bottom) {
@@ -515,10 +519,16 @@
       const preset = PRESETS[presetSelect.selectedIndex] || PRESETS[0];
       const depth = Number(presetDepth.value) / 100;
       const sideways = Number(presetShift.value) / 100;
-      const maxShiftBuckets = Math.max(1, Math.round(N * 0.08 * sideways));
+      const maxShiftBuckets = N * 0.08 * sideways * depth;
       ceil.fill(1);
       floor.fill(-1);
       shift.fill(0);
+      if (depth <= 0) {
+        statusEl.textContent =
+          preset.name + " preset, depth 0%, no effect applied.";
+        editChanged();
+        return;
+      }
       for (let b = 0; b < N; b++) {
         const x = N <= 1 ? 0 : b / (N - 1);
         const raw = preset.make(x, presetVariant, b);

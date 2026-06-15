@@ -406,6 +406,15 @@ function bucketValueAt(values: number[], position: number): number {
   return values[left]! + (values[right]! - values[left]!) * t;
 }
 
+function hasChopEdits(ceil: number[], floor: number[], shift: number[]): boolean {
+  const epsilon = 1e-9;
+  return (
+    ceil.some((v) => v < 1 - epsilon) ||
+    floor.some((v) => v > -1 + epsilon) ||
+    shift.some((v) => Math.abs(v) > epsilon)
+  );
+}
+
 /**
  * Hard-clip ("chop") every sample to the per-bucket ceiling/floor. Samples above
  * `ceil[b]` are flattened down to it; samples below `floor[b]` are flattened up to
@@ -717,6 +726,10 @@ export function activate(activation: ActivationContext) {
       }
       if (shift.length !== numBuckets) {
         console.error("[soundSlicer] Shift data size mismatch; aborting.");
+        return;
+      }
+      if (!hasChopEdits(ceil, floor, shift)) {
+        console.log("[soundSlicer] no slice applied; edit is neutral.");
         return;
       }
 
