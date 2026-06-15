@@ -4,7 +4,7 @@ soundSlicer opens an audio clip in a waveform editor, lets you slice its edges a
 
 ## Download
 
-[Download soundSlicer-1.0.0.ablx](https://github.com/AntiWorkProTwerk/soundSlicer/releases/latest/download/soundSlicer-1.0.0.ablx)
+[Download soundSlicer-1.0.1.ablx](https://github.com/AntiWorkProTwerk/soundSlicer/releases/latest/download/soundSlicer-1.0.1.ablx)
 
 ## Use
 
@@ -32,5 +32,5 @@ soundSlicer decodes the clip audio, shows a fitted waveform, and writes a new 32
 
 ```bash
 npm install
-npm run package   # -> soundSlicer-1.0.0.ablx
+npm run package   # -> soundSlicer-1.0.1.ablx
 ```
