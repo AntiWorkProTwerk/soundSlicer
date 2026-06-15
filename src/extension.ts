@@ -26,12 +26,13 @@ const DIALOG_WIDTH = 1280;
 const DIALOG_HEIGHT = 760;
 const PREVIEW_MAX_SECONDS = 30;
 
-/** What the dialog posts back. `ceil`/`floor` clip; `shift` displaces time per bucket. */
+/** What the dialog posts back. `ceil`/`floor` clip; `shift` and `tilt` displace time. */
 type ChopResult = {
   cancelled?: boolean;
   ceil?: number[];
   floor?: number[];
   shift?: number[];
+  tilt?: number;
 };
 type DecodeAudio = typeof import("audio-decode").default;
 type DecodedAudioData = {
@@ -406,21 +407,23 @@ function bucketValueAt(values: number[], position: number): number {
   return values[left]! + (values[right]! - values[left]!) * t;
 }
 
-function hasChopEdits(ceil: number[], floor: number[], shift: number[]): boolean {
+function hasChopEdits(ceil: number[], floor: number[], shift: number[], tilt: number): boolean {
   const epsilon = 1e-9;
   return (
     ceil.some((v) => v < 1 - epsilon) ||
     floor.some((v) => v > -1 + epsilon) ||
-    shift.some((v) => Math.abs(v) > epsilon)
+    shift.some((v) => Math.abs(v) > epsilon) ||
+    Math.abs(tilt) > epsilon
   );
 }
 
 /**
  * Hard-clip ("chop") every sample to the per-bucket ceiling/floor. Samples above
  * `ceil[b]` are flattened down to it; samples below `floor[b]` are flattened up to
- * it. `shift[b]` time-displaces the source sample read for that output bucket,
- * with interpolation so sideways presets do not add unnecessary stair-step grit.
- * Untouched buckets keep ceil = +1 / floor = -1 / shift = 0. Mutates in place.
+ * it. `shift[b]` time-displaces the source sample read for that output bucket.
+ * `tilt` adds amplitude-based time displacement so waveform columns can lean
+ * sideways. Untouched edits keep ceil = +1 / floor = -1 / shift = 0 / tilt = 0.
+ * Mutates in place.
  */
 function applyChop(
   channels: Float32Array[],
@@ -430,6 +433,7 @@ function applyChop(
   ceil: number[],
   floor: number[],
   shift: number[],
+  tilt: number,
 ): void {
   const sourceChannels = channels.map((data) => data.slice());
   for (let c = 0; c < channels.length; c++) {
@@ -437,10 +441,13 @@ function applyChop(
     const source = sourceChannels[c]!;
     for (let i = 0; i < totalSamples; i++) {
       const bucketPosition = i / samplesPerBucket;
-      const b = Math.min(numBuckets - 1, bucketPosition | 0);
-      const hi = ceil[b]!;
-      const lo = floor[b]!;
-      const shiftedSamples = bucketValueAt(shift, bucketPosition) * samplesPerBucket;
+      const shiftedBuckets = bucketValueAt(shift, bucketPosition);
+      const basePosition = i - shiftedBuckets * samplesPerBucket;
+      const tiltBuckets = sampleAt(source, basePosition) * tilt;
+      const sourceBucketPosition = bucketPosition - shiftedBuckets - tiltBuckets;
+      const hi = bucketValueAt(ceil, sourceBucketPosition);
+      const lo = bucketValueAt(floor, sourceBucketPosition);
+      const shiftedSamples = (shiftedBuckets + tiltBuckets) * samplesPerBucket;
       let v = sampleAt(source, i - shiftedSamples);
       if (v > hi) v = hi;
       if (v < lo) v = lo;
@@ -720,6 +727,10 @@ export function activate(activation: ActivationContext) {
       const ceil = result.ceil;
       const floor = result.floor;
       const shift = result.shift ?? Array.from({ length: numBuckets }, () => 0);
+      const rawTilt = typeof result.tilt === "number" && Number.isFinite(result.tilt)
+        ? result.tilt
+        : 0;
+      const tilt = Math.max(-numBuckets, Math.min(numBuckets, rawTilt));
       if (ceil.length !== numBuckets || floor.length !== numBuckets) {
         console.error("[soundSlicer] Chop data size mismatch; aborting.");
         return;
@@ -728,7 +739,7 @@ export function activate(activation: ActivationContext) {
         console.error("[soundSlicer] Shift data size mismatch; aborting.");
         return;
       }
-      if (!hasChopEdits(ceil, floor, shift)) {
+      if (!hasChopEdits(ceil, floor, shift, tilt)) {
         console.log("[soundSlicer] no slice applied; edit is neutral.");
         return;
       }
@@ -746,6 +757,7 @@ export function activate(activation: ActivationContext) {
           ceil,
           floor,
           shift,
+          tilt,
         );
         if (signal.aborted) return;
 

@@ -4,7 +4,7 @@ soundSlicer opens an audio clip in a waveform editor, lets you slice its edges a
 
 ## Download
 
-[Download soundSlicer-1.0.1.ablx](https://github.com/AntiWorkProTwerk/soundSlicer/releases/latest/download/soundSlicer-1.0.1.ablx)
+[Download soundSlicer-1.1.0.ablx](https://github.com/AntiWorkProTwerk/soundSlicer/releases/latest/download/soundSlicer-1.1.0.ablx)
 
 ## Use
 
@@ -14,13 +14,15 @@ soundSlicer opens an audio clip in a waveform editor, lets you slice its edges a
 
 ## Controls
 
-soundSlicer decodes the clip audio, shows a fitted waveform, and writes a new 32-bit float WAV when you apply the slice. The original audio file stays untouched.
+soundSlicer decodes the clip audio, shows it as a waveform or spectrogram, and writes a new 32-bit float WAV when you apply the slice. The original audio file stays untouched.
 
 | Control | What it does |
 |---------|--------------|
 | **Preset** | Chooses a procedural shape for the slice pattern. |
+| **Mode** | Switches the editor between waveform and spectrogram views. |
 | **Depth** | Sets how far the preset bites into the waveform edges. Higher values cut deeper. |
-| **Sideways** | Sets how far the preset shifts audio left and right in time. Higher values move the waveform more. |
+| **Shift** | Sets how far the preset moves audio left and right in time. Higher values move the waveform more. |
+| **Sideways** | Tilts waveform columns horizontally. Higher values lean the waveform farther on its side. |
 | **Apply** | Applies the selected preset to the editor view. |
 | **Variant** | Generates a different version of the selected preset. |
 | **Play** | Plays the current edit preview. |
@@ -32,5 +34,5 @@ soundSlicer decodes the clip audio, shows a fitted waveform, and writes a new 32
 
 ```bash
 npm install
-npm run package   # -> soundSlicer-1.0.1.ablx
+npm run package   # -> soundSlicer-1.1.0.ablx
 ```
