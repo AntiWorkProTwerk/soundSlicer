@@ -50,7 +50,7 @@
 
     .preset-bar {
       display: grid;
-      grid-template-columns: minmax(180px, 1fr) minmax(120px, 0.55fr) minmax(120px, 0.55fr) auto auto;
+      grid-template-columns: minmax(170px, 1fr) minmax(110px, 0.55fr) repeat(3, minmax(105px, 0.5fr)) auto auto;
       gap: 0.5em;
       align-items: end;
     }
@@ -158,12 +158,23 @@
         <select id="presetSelect"></select>
       </label>
       <label class="field">
+        <span>Mode</span>
+        <select id="viewMode">
+          <option value="waveform">Waveform</option>
+          <option value="spectrogram">Spectrogram</option>
+        </select>
+      </label>
+      <label class="field">
         <span>Depth</span>
         <input id="presetDepth" type="range" min="0" max="100" value="68" />
       </label>
       <label class="field">
-        <span>Sideways</span>
+        <span>Shift</span>
         <input id="presetShift" type="range" min="0" max="100" value="35" />
+      </label>
+      <label class="field">
+        <span>Sideways</span>
+        <input id="presetTilt" type="range" min="0" max="100" value="0" />
       </label>
       <button class="btn" id="applyPreset">Apply</button>
       <button class="btn" id="variantPreset">Variant</button>
@@ -196,6 +207,7 @@
     const ceil = new Array(N).fill(1);
     const floor = new Array(N).fill(-1);
     const shift = new Array(N).fill(0);
+    let tilt = 0;
 
     // ----- WebView2 / WebKit messaging shim (matches the SDK modal example) -----
     const isWebKit = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.live;
@@ -212,22 +224,39 @@
     const cctx = canvas.getContext("2d");
     const statusEl = document.getElementById("status");
     const presetSelect = document.getElementById("presetSelect");
+    const viewMode = document.getElementById("viewMode");
     const presetDepth = document.getElementById("presetDepth");
     const presetShift = document.getElementById("presetShift");
+    const presetTilt = document.getElementById("presetTilt");
 
     const maxPeak = PEAKS.reduce((m, p) => Math.max(m, Math.abs(p[0]), Math.abs(p[1])), 0);
     const VIEW_GAIN = maxPeak > 0 && maxPeak < 0.95 ? Math.min(18, 0.95 / maxPeak) : 1;
     const fitText = "Fit x" + (VIEW_GAIN >= 10 ? VIEW_GAIN.toFixed(0) : VIEW_GAIN.toFixed(1));
+    const SPECTROGRAM_COLUMNS = 420;
+    const SPECTROGRAM_BINS = 128;
+    const SPECTROGRAM_WINDOW = 512;
 
     // One internal pixel column per waveform bucket. Height follows the viewport.
     let W = Math.max(1, N);
     let H = 360;
     let MID = H / 2;
     let HALF = H / 2;
+    let editVersion = 0;
+    let spectrogramCache = null;
+    let spectrogramCacheVersion = -1;
 
     const ampToY = (a) => MID - a * VIEW_GAIN * HALF;
     const yToAmp = (y) => (MID - y) / (HALF * VIEW_GAIN);
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+    function valueAt(values, position) {
+      if (position <= 0) return values[0];
+      if (position >= N - 1) return values[N - 1];
+      const left = Math.floor(position);
+      const right = left + 1;
+      const t = position - left;
+      return values[left] + (values[right] - values[left]) * t;
+    }
 
     function peakAt(position) {
       if (position <= 0) return PEAKS[0];
@@ -243,12 +272,19 @@
       ];
     }
 
-    function shiftedPeakForColumn(b) {
-      const sourcePosition = clamp(b - shift[b], 0, N - 1);
-      let [mn, mx] = peakAt(sourcePosition);
+    function processedPeakForColumn(b) {
+      let [mn, mx] = peakAt(b);
       if (mx > ceil[b]) mx = ceil[b];
       if (mn < floor[b]) mn = floor[b];
-      return { sourcePosition, mn, mx };
+      return { mn, mx };
+    }
+
+    function baseXForColumn(b) {
+      return clamp(b + shift[b] + 0.5, 0.5, W - 0.5);
+    }
+
+    function tiltX(baseX, amplitude) {
+      return clamp(baseX + amplitude * tilt, 0.5, W - 0.5);
     }
 
     function resizeCanvas() {
@@ -267,30 +303,23 @@
       draw();
     }
 
-    function draw() {
-      // Background.
+    function drawBackground() {
       cctx.fillStyle = "hsl(0, 0%, 12%)";
       cctx.fillRect(0, 0, W, H);
+    }
 
-      // Waveform, clamped to the current chop so the cut previews live.
+    function drawWaveform() {
+      drawBackground();
       cctx.strokeStyle = "hsl(0, 0%, 56%)";
       cctx.lineWidth = 1;
       cctx.beginPath();
       for (let b = 0; b < N; b++) {
-        const { mn, mx } = shiftedPeakForColumn(b);
-        const x = b + 0.5;
-        cctx.moveTo(x, ampToY(mx));
-        cctx.lineTo(x, ampToY(mn));
+        const { mn, mx } = processedPeakForColumn(b);
+        const baseX = baseXForColumn(b);
+        cctx.moveTo(tiltX(baseX, mx), ampToY(mx));
+        cctx.lineTo(tiltX(baseX, mn), ampToY(mn));
       }
       cctx.stroke();
-
-      drawShiftHighlight();
-
-      // Highlight the chop contour wherever a cut exists.
-      cctx.strokeStyle = "hsl(31, 100%, 67%)";
-      cctx.lineWidth = 1.5;
-      drawContour(ceil, true);
-      drawContour(floor, false);
 
       // Center line.
       cctx.strokeStyle = "hsla(0, 0%, 100%, 0.22)";
@@ -301,55 +330,28 @@
       cctx.stroke();
     }
 
-    function drawShiftHighlight() {
-      const maxShift = shift.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
-      if (maxShift < 0.25) return;
+    function draw() {
+      if (viewMode.value === "spectrogram") drawSpectrogram();
+      else drawWaveform();
 
-      const step = Math.max(1, Math.floor(N / 420));
-      cctx.strokeStyle = "hsla(190, 100%, 66%, 0.55)";
-      cctx.lineWidth = 1;
-      cctx.beginPath();
-      for (let b = 0; b < N; b += step) {
-        const amount = shift[b];
-        if (Math.abs(amount) < 0.25) continue;
-        const { sourcePosition, mn, mx } = shiftedPeakForColumn(b);
-        const sourceX = clamp(sourcePosition + 0.5, 0.5, W - 0.5);
-        const targetX = b + 0.5;
-        cctx.moveTo(sourceX, ampToY(mx));
-        cctx.lineTo(targetX, ampToY(mx));
-        cctx.moveTo(sourceX, ampToY(mn));
-        cctx.lineTo(targetX, ampToY(mn));
-      }
-      cctx.stroke();
-
-      const laneHeight = Math.min(48, H * 0.095);
-      cctx.strokeStyle = "hsla(190, 100%, 66%, 0.9)";
-      cctx.lineWidth = 1.25;
-      cctx.beginPath();
-      for (let b = 0; b < N; b++) {
-        const y = MID - (shift[b] / maxShift) * laneHeight;
-        const x = b + 0.5;
-        if (b === 0) cctx.moveTo(x, y);
-        else cctx.lineTo(x, y);
-      }
-      cctx.stroke();
+      // Highlight the visible waveform edges.
+      cctx.strokeStyle = "hsl(31, 100%, 67%)";
+      cctx.lineWidth = viewMode.value === "spectrogram" ? 1.1 : 1.5;
+      drawContour(ceil, true);
+      drawContour(floor, false);
     }
 
-    // Draw a connected line along the cut levels. `isTop` selects which default
-    // (1 for ceiling, -1 for floor) counts as "uncut" and breaks the line.
+    // Draw a connected line along the visible top or bottom edge. This stays
+    // visible even when Depth is 0 so Shift and Sideways are always readable.
     function drawContour(arr, isTop) {
-      let drawing = false;
       cctx.beginPath();
       for (let b = 0; b < N; b++) {
-        const cut = isTop ? arr[b] < 1 : arr[b] > -1;
-        if (cut) {
-          const x = b + 0.5;
-          const y = ampToY(arr[b]);
-          if (!drawing) { cctx.moveTo(x, y); drawing = true; }
-          else cctx.lineTo(x, y);
-        } else {
-          drawing = false;
-        }
+        const { mn, mx } = processedPeakForColumn(b);
+        const amplitude = isTop ? mx : mn;
+        const x = tiltX(baseXForColumn(b), amplitude);
+        const y = ampToY(amplitude);
+        if (b === 0) cctx.moveTo(x, y);
+        else cctx.lineTo(x, y);
       }
       cctx.stroke();
     }
@@ -518,17 +520,13 @@
     function applyPreset() {
       const preset = PRESETS[presetSelect.selectedIndex] || PRESETS[0];
       const depth = Number(presetDepth.value) / 100;
-      const sideways = Number(presetShift.value) / 100;
-      const maxShiftBuckets = N * 0.08 * sideways * depth;
+      const shiftAmount = Number(presetShift.value) / 100;
+      const sideways = Number(presetTilt.value) / 100;
+      const maxShiftBuckets = N * 0.08 * shiftAmount;
+      tilt = N * 0.08 * sideways;
       ceil.fill(1);
       floor.fill(-1);
       shift.fill(0);
-      if (depth <= 0) {
-        statusEl.textContent =
-          preset.name + " preset, depth 0%, no effect applied.";
-        editChanged();
-        return;
-      }
       for (let b = 0; b < N; b++) {
         const x = N <= 1 ? 0 : b / (N - 1);
         const raw = preset.make(x, presetVariant, b);
@@ -541,6 +539,7 @@
       }
       statusEl.textContent =
         preset.name + " preset, depth " + Math.round(depth * 100) +
+        "%, shift " + Math.round(shiftAmount * 100) +
         "%, sideways " + Math.round(sideways * 100) + "%.";
       editChanged();
     }
@@ -588,10 +587,12 @@
       previewBtn.textContent = "No Preview";
     }
 
-    function processPreviewSample(v, bucket) {
+    function processPreviewSample(v, limitPosition) {
       let out = v;
-      if (ceil[bucket] < 1 && out > ceil[bucket]) out = ceil[bucket];
-      if (floor[bucket] > -1 && out < floor[bucket]) out = floor[bucket];
+      const hi = valueAt(ceil, limitPosition);
+      const lo = valueAt(floor, limitPosition);
+      if (hi < 1 && out > hi) out = hi;
+      if (lo > -1 && out < lo) out = lo;
       if (out > 1) out = 1;
       if (out < -1) out = -1;
       return out;
@@ -607,14 +608,109 @@
       return channel[left] + (channel[right] - channel[left]) * t;
     }
 
-    function bucketValueAt(values, position) {
-      if (position <= 0) return values[0];
-      const last = values.length - 1;
-      if (position >= last) return values[last];
-      const left = Math.floor(position);
-      const right = left + 1;
-      const t = position - left;
-      return values[left] + (values[right] - values[left]) * t;
+    function transformedPreviewSample(source, frame, framesPerBucket) {
+      const bucketPosition = frame / framesPerBucket;
+      const shiftedBuckets = valueAt(shift, bucketPosition);
+      const baseDisplaced = frame - shiftedBuckets * framesPerBucket;
+      const tiltBuckets = previewSampleAt(source, baseDisplaced) * tilt;
+      const limitPosition = bucketPosition - shiftedBuckets - tiltBuckets;
+      const displaced = frame - (shiftedBuckets + tiltBuckets) * framesPerBucket;
+      return processPreviewSample(previewSampleAt(source, displaced), limitPosition);
+    }
+
+    function transformedPreviewMono(frame, framesPerBucket) {
+      if (!previewChannels.length) return 0;
+      let sample = 0;
+      for (let c = 0; c < previewChannels.length; c++) {
+        sample += transformedPreviewSample(previewChannels[c], frame, framesPerBucket);
+      }
+      return sample / previewChannels.length;
+    }
+
+    function spectrogramColor(v) {
+      const warm = clamp((v - 0.42) / 0.58, 0, 1);
+      const mid = clamp(1 - Math.abs(v - 0.5) / 0.5, 0, 1);
+      const cool = clamp((0.72 - v) / 0.72, 0, 1);
+      const r = Math.round(18 + 230 * warm + 35 * mid);
+      const g = Math.round(20 + 92 * mid + 86 * warm);
+      const b = Math.round(24 + 150 * cool);
+      return "rgb(" + r + "," + g + "," + b + ")";
+    }
+
+    function buildSpectrogramCache() {
+      if (!previewFrames) return [];
+      if (spectrogramCache && spectrogramCacheVersion === editVersion) return spectrogramCache;
+
+      const columns = Math.min(SPECTROGRAM_COLUMNS, Math.max(96, W));
+      const bins = SPECTROGRAM_BINS;
+      const framesPerBucket = previewFrames / N;
+      const halfWindow = SPECTROGRAM_WINDOW / 2;
+      const window = new Float32Array(SPECTROGRAM_WINDOW);
+      for (let n = 0; n < SPECTROGRAM_WINDOW; n++) {
+        window[n] = 0.5 - 0.5 * Math.cos((Math.PI * 2 * n) / (SPECTROGRAM_WINDOW - 1));
+      }
+
+      const binIndexes = Array.from({ length: bins }, (_, b) => {
+        const t = bins <= 1 ? 0 : b / (bins - 1);
+        return 1 + Math.round(Math.pow(t, 1.7) * (SPECTROGRAM_WINDOW / 2 - 1));
+      });
+      const table = binIndexes.map((k) => {
+        const cos = new Float32Array(SPECTROGRAM_WINDOW);
+        const sin = new Float32Array(SPECTROGRAM_WINDOW);
+        for (let n = 0; n < SPECTROGRAM_WINDOW; n++) {
+          const phase = (Math.PI * 2 * k * n) / SPECTROGRAM_WINDOW;
+          cos[n] = Math.cos(phase);
+          sin[n] = Math.sin(phase);
+        }
+        return { cos, sin };
+      });
+
+      const values = Array.from({ length: columns }, () => new Float32Array(bins));
+      for (let x = 0; x < columns; x++) {
+        const center = ((x + 0.5) / columns) * previewFrames;
+        for (let b = 0; b < bins; b++) {
+          const { cos, sin } = table[b];
+          let re = 0;
+          let im = 0;
+          for (let n = 0; n < SPECTROGRAM_WINDOW; n++) {
+            const frame = clamp(center - halfWindow + n, 0, previewFrames - 1);
+            const sample = transformedPreviewMono(frame, framesPerBucket) * window[n];
+            re += sample * cos[n];
+            im -= sample * sin[n];
+          }
+          const mag = Math.sqrt(re * re + im * im) / SPECTROGRAM_WINDOW;
+          const db = 20 * Math.log10(mag + 0.000001);
+          values[x][b] = clamp((db + 72) / 72, 0, 1);
+        }
+      }
+
+      spectrogramCache = values;
+      spectrogramCacheVersion = editVersion;
+      return values;
+    }
+
+    function drawSpectrogram() {
+      drawBackground();
+      if (!previewFrames) return;
+
+      const values = buildSpectrogramCache();
+      const columns = values.length;
+      if (!columns) return;
+      const bins = values[0].length;
+      const cellW = W / columns;
+      const cellH = H / bins;
+      for (let x = 0; x < columns; x++) {
+        const column = values[x];
+        const px = x * cellW;
+        const nextX = Math.ceil((x + 1) * cellW);
+        for (let b = 0; b < bins; b++) {
+          const v = column[b];
+          if (v <= 0.01) continue;
+          cctx.fillStyle = spectrogramColor(v);
+          const py = H - (b + 1) * cellH;
+          cctx.fillRect(px, py, Math.max(1, nextX - px), Math.max(1, Math.ceil(cellH)));
+        }
+      }
     }
 
     function renderPreviewBuffer() {
@@ -625,10 +721,7 @@
         const source = previewChannels[c];
         const out = buffer.getChannelData(c);
         for (let i = 0; i < previewFrames; i++) {
-          const bucketPosition = i / framesPerBucket;
-          const bucket = Math.min(N - 1, Math.floor(bucketPosition));
-          const displaced = i - bucketValueAt(shift, bucketPosition) * framesPerBucket;
-          out[i] = processPreviewSample(previewSampleAt(source, displaced), bucket);
+          out[i] = transformedPreviewSample(source, i, framesPerBucket);
         }
       }
       return buffer;
@@ -678,6 +771,9 @@
     }
 
     function editChanged() {
+      editVersion += 1;
+      spectrogramCache = null;
+      spectrogramCacheVersion = -1;
       draw();
       schedulePreviewRefresh();
     }
@@ -769,6 +865,7 @@
       ceil.fill(1);
       floor.fill(-1);
       shift.fill(0);
+      tilt = 0;
       statusEl.textContent = "Reset — waveform restored. " + fitText + ".";
       editChanged();
     });
@@ -778,19 +875,23 @@
       applyPreset();
     });
     presetSelect.addEventListener("change", applyPreset);
+    viewMode.addEventListener("change", () => {
+      draw();
+    });
     presetDepth.addEventListener("input", applyPreset);
     presetShift.addEventListener("input", applyPreset);
+    presetTilt.addEventListener("input", applyPreset);
     document.getElementById("cancel").addEventListener("click", () =>
       closeWithResult({ cancelled: true }),
     );
     document.getElementById("apply").addEventListener("click", () =>
-      closeWithResult({ ceil, floor, shift }),
+      closeWithResult({ ceil, floor, shift, tilt }),
     );
     document.addEventListener("keydown", (e) => {
       const tag = e.target && e.target.tagName;
       if (tag === "SELECT" || tag === "INPUT") return;
       if (e.key === "Escape") closeWithResult({ cancelled: true });
-      if (e.key === "Enter") closeWithResult({ ceil, floor, shift });
+      if (e.key === "Enter") closeWithResult({ ceil, floor, shift, tilt });
     });
 
     // Keep the canvas backing store crisp when the dialog is resized.
