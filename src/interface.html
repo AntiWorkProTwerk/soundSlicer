@@ -1,0 +1,797 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sound Slicer</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    *:not(dialog) { margin: 0; }
+    button { font: inherit; }
+
+    /* Live dark theme */
+    :root {
+      --p-live-ui-bg: hsl(0, 0%, 21%);
+      --p-live-control-bg: hsl(0, 0%, 16%);
+      --p-live-input-bg: hsl(0, 0%, 12%);
+      --p-live-text-primary: hsl(0, 0%, 71%);
+      --p-live-control-border: hsl(0, 0%, 7%);
+      --p-live-text-secondary: hsl(0, 0%, 41%);
+      --p-live-accent-primary: hsl(31, 100%, 67%);
+      --p-live-control-text--enabled: hsl(0, 0%, 7%);
+    }
+
+    html {
+      background-color: var(--p-live-ui-bg);
+      color: var(--p-live-text-primary);
+      font-family: "AbletonSansSmall", sans-serif;
+      font-size: 11.5px;
+      font-weight: 500;
+      -webkit-font-smoothing: antialiased;
+      height: 100%;
+    }
+
+    body { height: 100%; display: flex; padding: 0.75em; min-height: 0; }
+
+    .wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 0.55em;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+    }
+
+    h1 { font-size: 1.15rem; font-weight: 600; color: var(--p-live-text-primary); }
+
+    .hint { color: var(--p-live-text-secondary); line-height: 1.4; }
+    .hint b { color: var(--p-live-text-primary); font-weight: 600; }
+
+    .preset-bar {
+      display: grid;
+      grid-template-columns: minmax(180px, 1fr) minmax(120px, 0.55fr) minmax(120px, 0.55fr) auto auto;
+      gap: 0.5em;
+      align-items: end;
+    }
+
+    .field {
+      display: grid;
+      gap: 0.25em;
+      color: var(--p-live-text-secondary);
+      min-width: 0;
+    }
+
+    .field span {
+      font-size: 0.86rem;
+      line-height: 1;
+    }
+
+    select,
+    input[type="range"] {
+      width: 100%;
+      min-width: 0;
+    }
+
+    select {
+      height: 24px;
+      color: var(--p-live-text-primary);
+      background-color: var(--p-live-control-bg);
+      border: 1px solid var(--p-live-control-border);
+      border-radius: 3px;
+      padding: 0 0.45em;
+      font: inherit;
+    }
+
+    input[type="range"] {
+      accent-color: var(--p-live-accent-primary);
+      height: 24px;
+    }
+
+    .canvas-wrap {
+      flex: 1;
+      min-height: 0;
+      background-color: var(--p-live-input-bg);
+      border: 1px solid var(--p-live-control-border);
+      border-radius: 3px;
+      display: flex;
+      overflow: hidden;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: crosshair;
+      touch-action: none;
+    }
+
+    .status {
+      color: var(--p-live-text-secondary);
+      min-height: 1.2em;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .buttons { display: flex; gap: 0.5em; justify-content: flex-end; }
+
+    .btn {
+      font-size: 1rem;
+      line-height: 1;
+      background-color: var(--p-live-control-bg);
+      color: var(--p-live-text-primary);
+      border: 1px solid var(--p-live-control-border);
+      height: 24px;
+      padding: 0 1.1em;
+      border-radius: 1em;
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+    }
+    .btn:hover { background-color: hsl(0, 0%, 19%); }
+    .btn:active,
+    .btn.primary {
+      color: var(--p-live-control-text--enabled);
+      background-color: var(--p-live-accent-primary);
+    }
+    .btn.primary:hover { background-color: hsl(31, 100%, 72%); }
+    .btn:focus { outline: 2px solid var(--p-live-text-secondary); }
+
+    @media (max-width: 720px) {
+      .preset-bar { grid-template-columns: 1fr 1fr; }
+      .buttons { flex-wrap: wrap; }
+      .btn { min-width: 0; }
+    }
+  </style>
+</head>
+
+<body>
+  <div class="wrap">
+    <h1 id="title">Sound Slicer</h1>
+    <div class="hint">
+      Hold and drag <b>above</b> the center line to chop the top of the waveform,
+      <b>below</b> it to chop the bottom. The cut follows your cursor — sculpt it
+      to taste, then click <b>Apply Slice</b>.
+    </div>
+
+    <div class="preset-bar">
+      <label class="field">
+        <span>Preset</span>
+        <select id="presetSelect"></select>
+      </label>
+      <label class="field">
+        <span>Depth</span>
+        <input id="presetDepth" type="range" min="0" max="100" value="68" />
+      </label>
+      <label class="field">
+        <span>Sideways</span>
+        <input id="presetShift" type="range" min="0" max="100" value="35" />
+      </label>
+      <button class="btn" id="applyPreset">Apply</button>
+      <button class="btn" id="variantPreset">Variant</button>
+    </div>
+
+    <div class="canvas-wrap">
+      <canvas id="wave"></canvas>
+    </div>
+
+    <div class="status" id="status">Drag on the waveform to start chopping.</div>
+
+    <div class="buttons">
+      <button class="btn" id="preview">Play</button>
+      <button class="btn" id="reset">Reset</button>
+      <button class="btn" id="cancel">Cancel</button>
+      <button class="btn primary" id="apply">Apply Slice</button>
+    </div>
+  </div>
+
+  <script>
+    // Injected by the extension before the dialog opens.
+    const PEAKS = __PEAKS__;        // [[min, max], ...] one entry per waveform column
+    const CLIP_NAME = __CLIP_NAME__;
+    const PREVIEW = __PREVIEW__;
+    const N = PEAKS.length;
+
+    document.getElementById("title").textContent = "Sound Slicer — " + CLIP_NAME;
+
+    // Per-column amplitude limits. ceil starts at +1 (no top cut), floor at -1.
+    const ceil = new Array(N).fill(1);
+    const floor = new Array(N).fill(-1);
+    const shift = new Array(N).fill(0);
+
+    // ----- WebView2 / WebKit messaging shim (matches the SDK modal example) -----
+    const isWebKit = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.live;
+    const isWebView2 = window.chrome && window.chrome.webview;
+    function doSendMessage(message) {
+      if (isWebKit) window.webkit.messageHandlers.live.postMessage(message);
+      else if (isWebView2) window.chrome.webview.postMessage(message);
+    }
+    function closeWithResult(result) {
+      doSendMessage({ method: "close_and_send", params: [JSON.stringify(result)] });
+    }
+
+    const canvas = document.getElementById("wave");
+    const cctx = canvas.getContext("2d");
+    const statusEl = document.getElementById("status");
+    const presetSelect = document.getElementById("presetSelect");
+    const presetDepth = document.getElementById("presetDepth");
+    const presetShift = document.getElementById("presetShift");
+
+    const maxPeak = PEAKS.reduce((m, p) => Math.max(m, Math.abs(p[0]), Math.abs(p[1])), 0);
+    const VIEW_GAIN = maxPeak > 0 && maxPeak < 0.95 ? Math.min(18, 0.95 / maxPeak) : 1;
+    const fitText = "Fit x" + (VIEW_GAIN >= 10 ? VIEW_GAIN.toFixed(0) : VIEW_GAIN.toFixed(1));
+
+    // One internal pixel column per waveform bucket. Height follows the viewport.
+    let W = Math.max(1, N);
+    let H = 360;
+    let MID = H / 2;
+    let HALF = H / 2;
+
+    const ampToY = (a) => MID - a * VIEW_GAIN * HALF;
+    const yToAmp = (y) => (MID - y) / (HALF * VIEW_GAIN);
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+    function peakAt(position) {
+      if (position <= 0) return PEAKS[0];
+      if (position >= N - 1) return PEAKS[N - 1];
+      const left = Math.floor(position);
+      const right = left + 1;
+      const t = position - left;
+      const leftPeak = PEAKS[left];
+      const rightPeak = PEAKS[right];
+      return [
+        leftPeak[0] + (rightPeak[0] - leftPeak[0]) * t,
+        leftPeak[1] + (rightPeak[1] - leftPeak[1]) * t,
+      ];
+    }
+
+    function shiftedPeakForColumn(b) {
+      const sourcePosition = clamp(b - shift[b], 0, N - 1);
+      let [mn, mx] = peakAt(sourcePosition);
+      if (mx > ceil[b]) mx = ceil[b];
+      if (mn < floor[b]) mn = floor[b];
+      return { sourcePosition, mn, mx };
+    }
+
+    function resizeCanvas() {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const nextW = Math.max(1, N);
+      const nextH = Math.max(280, Math.round(Math.max(1, rect.height) * dpr));
+      if (canvas.width !== nextW || canvas.height !== nextH) {
+        canvas.width = nextW;
+        canvas.height = nextH;
+        W = canvas.width;
+        H = canvas.height;
+        MID = H / 2;
+        HALF = H / 2;
+      }
+      draw();
+    }
+
+    function draw() {
+      // Background.
+      cctx.fillStyle = "hsl(0, 0%, 12%)";
+      cctx.fillRect(0, 0, W, H);
+
+      // Waveform, clamped to the current chop so the cut previews live.
+      cctx.strokeStyle = "hsl(0, 0%, 56%)";
+      cctx.lineWidth = 1;
+      cctx.beginPath();
+      for (let b = 0; b < N; b++) {
+        const { mn, mx } = shiftedPeakForColumn(b);
+        const x = b + 0.5;
+        cctx.moveTo(x, ampToY(mx));
+        cctx.lineTo(x, ampToY(mn));
+      }
+      cctx.stroke();
+
+      drawShiftHighlight();
+
+      // Highlight the chop contour wherever a cut exists.
+      cctx.strokeStyle = "hsl(31, 100%, 67%)";
+      cctx.lineWidth = 1.5;
+      drawContour(ceil, true);
+      drawContour(floor, false);
+
+      // Center line.
+      cctx.strokeStyle = "hsla(0, 0%, 100%, 0.22)";
+      cctx.lineWidth = 1;
+      cctx.beginPath();
+      cctx.moveTo(0, MID);
+      cctx.lineTo(W, MID);
+      cctx.stroke();
+    }
+
+    function drawShiftHighlight() {
+      const maxShift = shift.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+      if (maxShift < 0.25) return;
+
+      const step = Math.max(1, Math.floor(N / 420));
+      cctx.strokeStyle = "hsla(190, 100%, 66%, 0.55)";
+      cctx.lineWidth = 1;
+      cctx.beginPath();
+      for (let b = 0; b < N; b += step) {
+        const amount = shift[b];
+        if (Math.abs(amount) < 0.25) continue;
+        const { sourcePosition, mn, mx } = shiftedPeakForColumn(b);
+        const sourceX = clamp(sourcePosition + 0.5, 0.5, W - 0.5);
+        const targetX = b + 0.5;
+        cctx.moveTo(sourceX, ampToY(mx));
+        cctx.lineTo(targetX, ampToY(mx));
+        cctx.moveTo(sourceX, ampToY(mn));
+        cctx.lineTo(targetX, ampToY(mn));
+      }
+      cctx.stroke();
+
+      const laneHeight = Math.min(48, H * 0.095);
+      cctx.strokeStyle = "hsla(190, 100%, 66%, 0.9)";
+      cctx.lineWidth = 1.25;
+      cctx.beginPath();
+      for (let b = 0; b < N; b++) {
+        const y = MID - (shift[b] / maxShift) * laneHeight;
+        const x = b + 0.5;
+        if (b === 0) cctx.moveTo(x, y);
+        else cctx.lineTo(x, y);
+      }
+      cctx.stroke();
+    }
+
+    // Draw a connected line along the cut levels. `isTop` selects which default
+    // (1 for ceiling, -1 for floor) counts as "uncut" and breaks the line.
+    function drawContour(arr, isTop) {
+      let drawing = false;
+      cctx.beginPath();
+      for (let b = 0; b < N; b++) {
+        const cut = isTop ? arr[b] < 1 : arr[b] > -1;
+        if (cut) {
+          const x = b + 0.5;
+          const y = ampToY(arr[b]);
+          if (!drawing) { cctx.moveTo(x, y); drawing = true; }
+          else cctx.lineTo(x, y);
+        } else {
+          drawing = false;
+        }
+      }
+      cctx.stroke();
+    }
+
+    // ----- Procedural presets -----
+    const TAU = Math.PI * 2;
+    const PHI = (1 + Math.sqrt(5)) / 2;
+    const GOLDEN_ANGLE_TURNS = 1 / (PHI * PHI);
+    let presetVariant = 1;
+
+    const clamp01 = (v) => Math.max(0, Math.min(1, v));
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10);
+    const fract = (v) => v - Math.floor(v);
+
+    function hash01(n, seed) {
+      return fract(Math.sin(n * 127.1 + seed * 311.7) * 43758.5453123);
+    }
+
+    function noise1(x, seed) {
+      const i = Math.floor(x);
+      const f = x - i;
+      return lerp(hash01(i, seed), hash01(i + 1, seed), fade(f)) * 2 - 1;
+    }
+
+    function fbm01(x, seed, octaves, lacunarity, gain) {
+      let frequency = 1;
+      let amplitude = 0.5;
+      let sum = 0;
+      let norm = 0;
+      for (let o = 0; o < octaves; o++) {
+        sum += noise1(x * frequency, seed + o * 19.19) * amplitude;
+        norm += amplitude;
+        frequency *= lacunarity;
+        amplitude *= gain;
+      }
+      return clamp01(0.5 + 0.5 * (sum / Math.max(0.0001, norm)));
+    }
+
+    function ridged01(x, seed, octaves, lacunarity, gain) {
+      let frequency = 1;
+      let amplitude = 0.55;
+      let sum = 0;
+      let norm = 0;
+      for (let o = 0; o < octaves; o++) {
+        sum += (1 - Math.abs(noise1(x * frequency, seed + o * 23.7))) * amplitude;
+        norm += amplitude;
+        frequency *= lacunarity;
+        amplitude *= gain;
+      }
+      return clamp01(sum / Math.max(0.0001, norm));
+    }
+
+    function gaussian(x, center, sigma) {
+      const d = x - center;
+      return Math.exp(-(d * d) / (2 * sigma * sigma));
+    }
+
+    function wrappedGaussian(x, center, sigma) {
+      const d = Math.min(Math.abs(x - center), 1 - Math.abs(x - center));
+      return Math.exp(-(d * d) / (2 * sigma * sigma));
+    }
+
+    function pulseField(x, seed, count, minWidth, maxWidth) {
+      let v = 0;
+      for (let i = 0; i < count; i++) {
+        const center = hash01(i * 3.17, seed);
+        const width = lerp(minWidth, maxWidth, hash01(i * 7.91, seed + 4.4));
+        const amp = lerp(0.35, 1, hash01(i * 5.43, seed + 8.2));
+        v += wrappedGaussian(x, center, width) * amp;
+      }
+      return clamp01(v);
+    }
+
+    function phyllotaxisField(x, seed) {
+      let v = 0;
+      for (let i = 1; i <= 38; i++) {
+        const center = fract(i * GOLDEN_ANGLE_TURNS + seed * 0.017);
+        const width = 0.006 + 0.035 * Math.sqrt(i / 38);
+        const amp = 1 - i / 52;
+        v = Math.max(v, wrappedGaussian(x, center, width) * amp);
+      }
+      return clamp01(v);
+    }
+
+    function cellCracks(x, seed, count) {
+      let nearest = 1;
+      for (let i = 0; i < count; i++) {
+        const center = hash01(i * 2.31, seed + 1.9);
+        const d = Math.min(Math.abs(x - center), 1 - Math.abs(x - center));
+        nearest = Math.min(nearest, d);
+      }
+      return clamp01(Math.pow(1 - nearest * count * 1.9, 2.2));
+    }
+
+    function presetBite(shape, depth) {
+      // Keep every preset column biting at least a little, then let the pattern
+      // decide how far inside the waveform edge the cut moves.
+      return clamp01(depth * (0.18 + 0.82 * clamp01(shape)));
+    }
+
+    function topCut(shape, depth, column) {
+      const peak = Math.max(0, PEAKS[column][1]);
+      if (peak <= 0.00001) return 1;
+      return Math.max(0, peak * (1 - 0.94 * presetBite(shape, depth)));
+    }
+
+    function bottomCut(shape, depth, column) {
+      const trough = Math.min(0, PEAKS[column][0]);
+      if (trough >= -0.00001) return -1;
+      return Math.min(0, trough * (1 - 0.94 * presetBite(shape, depth)));
+    }
+
+    function shiftShape(raw, top, bottom) {
+      if (typeof raw === "number") return raw;
+      if (top !== undefined && bottom !== undefined) return clamp01(0.5 + (top - bottom) * 0.5);
+      if (top !== undefined) return top;
+      if (bottom !== undefined) return 1 - bottom;
+      return 0.5;
+    }
+
+    const PRESETS = [
+      { name: "Gaussian Bell", make: (x) => gaussian(x, 0.5, 0.16) },
+      { name: "Twin Gaussians", make: (x) => Math.max(gaussian(x, 0.32, 0.08), gaussian(x, 0.69, 0.11)) },
+      { name: "Gaussian Comb", make: (x) => Math.min(1, [0.08, 0.21, 0.34, 0.55, 0.89].reduce((m, c) => m + gaussian(x, c, 0.025), 0)) },
+      { name: "Golden Ratio Wave", make: (x, seed) => 0.5 + 0.5 * Math.sin(TAU * (x * (2 + PHI) + 0.18 * Math.sin(TAU * x / PHI) + seed * 0.013)) },
+      { name: "Golden Spiral Rise", make: (x, seed) => Math.pow(fract(Math.log(1 + x * (6 + PHI)) / Math.log(PHI) + seed * 0.021), 0.7) },
+      { name: "Sunflower Field", make: (x, seed) => phyllotaxisField(x, seed) },
+      { name: "Fibonacci Fan", make: (x) => clamp01(0.28 + 0.72 * Math.abs(Math.sin(TAU * x * 5) * Math.sin(TAU * x * 8 / PHI))) },
+      { name: "River Meander", make: (x, seed) => {
+        const bend = fbm01(x * 2.3 + seed * 0.01, seed, 5, 2, 0.52) - 0.5;
+        const top = 0.5 + 0.5 * Math.sin(TAU * (x * 1.25 + bend * 0.55));
+        return { top, bottom: 1 - top * 0.72 };
+      } },
+      { name: "Wind Dunes", make: (x, seed) => clamp01(0.35 + 0.35 * Math.sin(TAU * (x * 7.5 + seed * 0.011)) + 0.3 * fbm01(x * 11, seed, 4, 2.2, 0.43)) },
+      { name: "Coastline", make: (x, seed) => fbm01(x * 3.5, seed, 7, 2.05, 0.54) },
+      { name: "Mountain Ridges", make: (x, seed) => ridged01(x * 4.4, seed, 6, 2.15, 0.48) },
+      { name: "Canyon Terraces", make: (x, seed) => {
+        const h = fbm01(x * 4.1, seed, 5, 2, 0.5);
+        return clamp01(Math.floor(h * 7) / 6);
+      } },
+      { name: "Lightning Forks", make: (x, seed) => {
+        const path = 0.5 + 0.5 * noise1(x * 9 + seed * 0.02, seed);
+        return { top: Math.pow(path, 3), bottom: Math.pow(1 - path, 2.5) };
+      } },
+      { name: "Rain Droplets", make: (x, seed) => pulseField(x, seed, 26, 0.004, 0.018) },
+      { name: "Leaf Veins", make: (x, seed) => {
+        const center = gaussian(x, 0.5, 0.055);
+        const side = Math.max(pulseField(x * 0.5, seed + 2.2, 9, 0.01, 0.035), pulseField(1 - x * 0.5, seed + 5.5, 9, 0.01, 0.035));
+        return clamp01(Math.max(center, side * 0.78));
+      } },
+      { name: "Lava Flow", make: (x, seed) => {
+        const warp = fbm01(x * 2.2, seed + 12, 5, 2, 0.55) - 0.5;
+        return fbm01(x * 6.2 + warp * 2.4, seed + 20, 6, 2.3, 0.5);
+      } },
+      { name: "Ice Cracks", make: (x, seed) => cellCracks(x, seed, 19) },
+      { name: "Noise Height Map", make: (x, seed) => fbm01(x * 8.5, seed, 8, 2, 0.5) },
+      { name: "Ridged Height Map", make: (x, seed) => ridged01(x * 8.5, seed, 7, 2.1, 0.46) },
+      { name: "Brownian Walk", make: (x, seed) => clamp01(0.5 * fbm01(x * 2.1, seed, 8, 1.72, 0.72) + 0.5 * fbm01(x * 7.2, seed + 30, 5, 2, 0.55)) },
+    ];
+
+    function applyPreset() {
+      const preset = PRESETS[presetSelect.selectedIndex] || PRESETS[0];
+      const depth = Number(presetDepth.value) / 100;
+      const sideways = Number(presetShift.value) / 100;
+      const maxShiftBuckets = Math.max(1, Math.round(N * 0.08 * sideways));
+      ceil.fill(1);
+      floor.fill(-1);
+      shift.fill(0);
+      for (let b = 0; b < N; b++) {
+        const x = N <= 1 ? 0 : b / (N - 1);
+        const raw = preset.make(x, presetVariant, b);
+        const top = typeof raw === "number" ? raw : raw.top;
+        const bottom = typeof raw === "number" ? raw : raw.bottom;
+        if (top !== undefined && top !== null) ceil[b] = topCut(top, depth, b);
+        if (bottom !== undefined && bottom !== null) floor[b] = bottomCut(bottom, depth, b);
+        if (typeof raw === "number") floor[b] = bottomCut(raw, depth, b);
+        shift[b] = (shiftShape(raw, top, bottom) - 0.5) * 2 * maxShiftBuckets;
+      }
+      statusEl.textContent =
+        preset.name + " preset, depth " + Math.round(depth * 100) +
+        "%, sideways " + Math.round(sideways * 100) + "%.";
+      editChanged();
+    }
+
+    PRESETS.forEach((preset, index) => {
+      const option = document.createElement("option");
+      option.value = String(index);
+      option.textContent = preset.name;
+      presetSelect.appendChild(option);
+    });
+
+    // ----- Local audio preview -----
+    const previewBtn = document.getElementById("preview");
+    const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+    let audioCtx = null;
+    let previewSource = null;
+    let previewStartedAt = 0;
+    let previewing = false;
+    let previewRefreshTimer = 0;
+
+    function decodePreviewSamples() {
+      if (!PREVIEW || !PREVIEW.samples) return [];
+      const binary = atob(PREVIEW.samples);
+      const channelCount = Math.max(1, PREVIEW.channels || 1);
+      const frameCount = PREVIEW.frames || Math.floor(binary.length / (2 * channelCount));
+      const channels = Array.from({ length: channelCount }, () => new Float32Array(frameCount));
+      let offset = 0;
+      for (let i = 0; i < frameCount; i++) {
+        for (let c = 0; c < channelCount; c++) {
+          const lo = binary.charCodeAt(offset);
+          const hi = binary.charCodeAt(offset + 1);
+          let v = lo | (hi << 8);
+          if (v & 0x8000) v -= 0x10000;
+          channels[c][i] = v / 32768;
+          offset += 2;
+        }
+      }
+      return channels;
+    }
+
+    const previewChannels = decodePreviewSamples();
+    const previewFrames = previewChannels.length ? previewChannels[0].length : 0;
+    if (!AudioContextCtor || !previewFrames) {
+      previewBtn.disabled = true;
+      previewBtn.textContent = "No Preview";
+    }
+
+    function processPreviewSample(v, bucket) {
+      let out = v;
+      if (ceil[bucket] < 1 && out > ceil[bucket]) out = ceil[bucket];
+      if (floor[bucket] > -1 && out < floor[bucket]) out = floor[bucket];
+      if (out > 1) out = 1;
+      if (out < -1) out = -1;
+      return out;
+    }
+
+    function previewSampleAt(channel, position) {
+      if (position <= 0) return channel[0];
+      const last = channel.length - 1;
+      if (position >= last) return channel[last];
+      const left = Math.floor(position);
+      const right = left + 1;
+      const t = position - left;
+      return channel[left] + (channel[right] - channel[left]) * t;
+    }
+
+    function bucketValueAt(values, position) {
+      if (position <= 0) return values[0];
+      const last = values.length - 1;
+      if (position >= last) return values[last];
+      const left = Math.floor(position);
+      const right = left + 1;
+      const t = position - left;
+      return values[left] + (values[right] - values[left]) * t;
+    }
+
+    function renderPreviewBuffer() {
+      if (!audioCtx || !previewFrames) return null;
+      const buffer = audioCtx.createBuffer(previewChannels.length, previewFrames, PREVIEW.sampleRate);
+      const framesPerBucket = previewFrames / N;
+      for (let c = 0; c < previewChannels.length; c++) {
+        const source = previewChannels[c];
+        const out = buffer.getChannelData(c);
+        for (let i = 0; i < previewFrames; i++) {
+          const bucketPosition = i / framesPerBucket;
+          const bucket = Math.min(N - 1, Math.floor(bucketPosition));
+          const displaced = i - bucketValueAt(shift, bucketPosition) * framesPerBucket;
+          out[i] = processPreviewSample(previewSampleAt(source, displaced), bucket);
+        }
+      }
+      return buffer;
+    }
+
+    function previewOffset() {
+      if (!audioCtx || !previewFrames) return 0;
+      const duration = previewFrames / PREVIEW.sampleRate;
+      if (!duration) return 0;
+      return (audioCtx.currentTime - previewStartedAt) % duration;
+    }
+
+    function stopPreviewSource() {
+      if (!previewSource) return;
+      try { previewSource.stop(); } catch (_) {}
+      previewSource.disconnect();
+      previewSource = null;
+    }
+
+    function startPreviewAt(offset) {
+      const buffer = renderPreviewBuffer();
+      if (!audioCtx || !buffer) return;
+      stopPreviewSource();
+      previewSource = audioCtx.createBufferSource();
+      previewSource.buffer = buffer;
+      previewSource.loop = true;
+      previewSource.connect(audioCtx.destination);
+      previewSource.start(0, offset % buffer.duration);
+      previewStartedAt = audioCtx.currentTime - offset;
+    }
+
+    function stopPreview() {
+      previewing = false;
+      stopPreviewSource();
+      previewBtn.textContent = "Play";
+    }
+
+    function refreshPreview() {
+      if (!previewing) return;
+      startPreviewAt(previewOffset());
+    }
+
+    function schedulePreviewRefresh() {
+      if (!previewing) return;
+      clearTimeout(previewRefreshTimer);
+      previewRefreshTimer = setTimeout(refreshPreview, 80);
+    }
+
+    function editChanged() {
+      draw();
+      schedulePreviewRefresh();
+    }
+
+    previewBtn.addEventListener("click", async () => {
+      if (!AudioContextCtor || !previewFrames) return;
+      if (previewing) {
+        stopPreview();
+        return;
+      }
+      if (!audioCtx) audioCtx = new AudioContextCtor();
+      if (audioCtx.state === "suspended") await audioCtx.resume();
+      previewing = true;
+      previewBtn.textContent = "Stop";
+      startPreviewAt(0);
+    });
+
+    // ----- Pointer sculpting -----
+    let dragging = false;
+    let lastCol = -1;
+    let lastAmp = 0;
+
+    function eventToColAmp(e) {
+      const rect = canvas.getBoundingClientRect();
+      let col = Math.floor(((e.clientX - rect.left) / rect.width) * W);
+      if (col < 0) col = 0;
+      if (col > N - 1) col = N - 1;
+      const y = ((e.clientY - rect.top) / rect.height) * H;
+      let amp = yToAmp(y);
+      if (amp > 1) amp = 1;
+      if (amp < -1) amp = -1;
+      return { col, amp };
+    }
+
+    // Apply a cut to a single column: above center lowers the ceiling, below
+    // center raises the floor. Cuts only ever deepen (min ceil / max floor).
+    function applyColumn(col, amp) {
+      if (amp >= 0) {
+        if (amp < ceil[col]) ceil[col] = amp;
+      } else {
+        if (amp > floor[col]) floor[col] = amp;
+      }
+    }
+
+    // Sculpt from the previous cursor position to the current one, interpolating
+    // the cut level across every column in between for a continuous contour.
+    function stroke(col, amp) {
+      if (lastCol < 0) {
+        applyColumn(col, amp);
+      } else {
+        const lo = Math.min(lastCol, col);
+        const hi = Math.max(lastCol, col);
+        for (let c = lo; c <= hi; c++) {
+          const t = col === lastCol ? 1 : (c - lastCol) / (col - lastCol);
+          applyColumn(c, lastAmp + (amp - lastAmp) * t);
+        }
+      }
+      lastCol = col;
+      lastAmp = amp;
+      const side = amp >= 0 ? "top" : "bottom";
+      statusEl.textContent =
+        "Chopping " + side + " at amplitude " + Math.abs(amp).toFixed(2);
+      editChanged();
+    }
+
+    canvas.addEventListener("pointerdown", (e) => {
+      dragging = true;
+      lastCol = -1;
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      const { col, amp } = eventToColAmp(e);
+      stroke(col, amp);
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const { col, amp } = eventToColAmp(e);
+      stroke(col, amp);
+    });
+    function endDrag(e) {
+      if (!dragging) return;
+      dragging = false;
+      lastCol = -1;
+      try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+    }
+    canvas.addEventListener("pointerup", endDrag);
+    canvas.addEventListener("pointercancel", endDrag);
+
+    // ----- Buttons / keyboard -----
+    document.getElementById("reset").addEventListener("click", () => {
+      ceil.fill(1);
+      floor.fill(-1);
+      shift.fill(0);
+      statusEl.textContent = "Reset — waveform restored. " + fitText + ".";
+      editChanged();
+    });
+    document.getElementById("applyPreset").addEventListener("click", applyPreset);
+    document.getElementById("variantPreset").addEventListener("click", () => {
+      presetVariant += 37;
+      applyPreset();
+    });
+    presetSelect.addEventListener("change", applyPreset);
+    presetDepth.addEventListener("input", applyPreset);
+    presetShift.addEventListener("input", applyPreset);
+    document.getElementById("cancel").addEventListener("click", () =>
+      closeWithResult({ cancelled: true }),
+    );
+    document.getElementById("apply").addEventListener("click", () =>
+      closeWithResult({ ceil, floor, shift }),
+    );
+    document.addEventListener("keydown", (e) => {
+      const tag = e.target && e.target.tagName;
+      if (tag === "SELECT" || tag === "INPUT") return;
+      if (e.key === "Escape") closeWithResult({ cancelled: true });
+      if (e.key === "Enter") closeWithResult({ ceil, floor, shift });
+    });
+
+    // Keep the canvas backing store crisp when the dialog is resized.
+    statusEl.textContent = "Drag on the waveform to start chopping. " + fitText + ".";
+    if (window.ResizeObserver) {
+      new window.ResizeObserver(resizeCanvas).observe(canvas);
+    } else {
+      window.addEventListener("resize", resizeCanvas);
+    }
+    requestAnimationFrame(resizeCanvas);
+  </script>
+</body>
+
+</html>
